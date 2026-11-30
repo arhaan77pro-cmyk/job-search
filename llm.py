@@ -1,48 +1,27 @@
-import os, time, json, urllib.request
-from google import genai
-from google.genai import errors, types
+import os, time, json, urllib.request, urllib.error
 
-MODELS = [m.strip() for m in os.environ.get(
-    "GEMINI_MODELS", "gemini-3.8-flash,gemini-3.8-flash-lite").split(",") if m.strip()]
-client = genai.Client(
-    api_key=os.environ["GEMINI_API_KEY"],
-    http_options=types.HttpOptions(timeout=45000),  # 45s per request
-)
-
-
-def _groq(prompt):
-    # optional fallback; needs GROQ_API_KEY (free at console.groq.com)
-    body = json.dumps({
-        "model": os.environ.get("GROQ_MODEL", "llama-3.3-70b-versatile"),
-        "messages": [{"role": "user", "content": prompt}],
-    }).encode()
-    req = urllib.request.Request(
-        "https://api.groq.com/openai/v1/chat/completions", body,
-        {"Content-Type": "application/json",
-         "Authorization": "Bearer " + os.environ["GROQ_API_KEY"]})
-    with urllib.request.urlopen(req, timeout=45) as r:
-        return json.load(r)["choices"][0]["message"]["content"]
+URL = "https://api.groq.com/openai/v1/chat/completions"
+MODEL = "openai/gpt-oss-120b"
 
 
 def llm(prompt: str) -> str:
-    for rnd in range(3):
-        for m in MODELS:
-            try:
-                return client.models.generate_content(model=m, contents=prompt).text or ""
-            except errors.APIError as e:
-                print(f"  [llm] {m}: error {getattr(e, 'code', '?')}, trying next")
-            except Exception as e:
-                print(f"  [llm] {m}: {type(e).__name__}, trying next")
-        if os.environ.get("GROQ_API_KEY"):
-            try:
-                return _groq(prompt)
-            except Exception as e:
-                print(f"  [llm] groq: {type(e).__name__}")
-        time.sleep(4 * (rnd + 1))
-    raise RuntimeError("All LLM providers failed")
-
-
-if __name__ == "__main__":
-    # run `python llm.py` to list the model names your key can use
-    for m in client.models.list():
-        print(m.name)
+    body = json.dumps({
+        "model": MODEL,
+        "messages": [{"role": "user", "content": prompt}],
+        "temperature": 0,
+    }).encode()
+    req = urllib.request.Request(URL, body, {
+        "Content-Type": "application/json",
+        "Authorization": "Bearer " + os.environ["LLM_API_KEY"],
+        "User-Agent": "job-agent/1.0"})
+    for attempt in range(4):
+        try:
+            with urllib.request.urlopen(req, timeout=60) as r:
+                return json.load(r)["choices"][0]["message"]["content"]
+        except urllib.error.HTTPError as e:
+            detail = e.read().decode()[:300]
+            if e.code in (429, 500, 502, 503, 504) and attempt < 3:
+                print(f"  [llm] error {e.code}, retrying...")
+                time.sleep(3 * 2 ** attempt)
+            else:
+                raise RuntimeError(f"LLM error {e.code}: {detail}")

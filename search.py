@@ -5,9 +5,14 @@ import pandas as pd
 from rank_bm25 import BM25Okapi
 from sentence_transformers import SentenceTransformer
 
-df = pd.read_sql("SELECT * FROM jobs ORDER BY id", sqlite3.connect("data/jobs.db"))
-df = df.fillna("")  # empty cells would break JSON output
-emb = np.load("data/emb.npy")
+df = pd.read_sql("""
+    SELECT j.id, j.title, c.name AS company_name, j.location,
+           j.title || '. ' || substr(j.description, 1, 1500) AS text
+    FROM jobs j JOIN companies c ON c.id = j.company_id
+    WHERE j.status = 'active'
+    ORDER BY j.id
+""", sqlite3.connect("data/app.db")).fillna("")
+emb = np.load("data/emb.npy")[df["id"].to_numpy()]  # keeps vectors aligned with active jobs
 model = SentenceTransformer("all-MiniLM-L6-v2")
 
 
@@ -30,7 +35,6 @@ def vector_rank(q, n):
 
 
 def hybrid_rank(q, n, rrf_k=60, pool=100):
-    # Reciprocal Rank Fusion: a job ranked high in either list gets a high score
     fused = {}
     for ranking in (bm25_rank(q, pool), vector_rank(q, pool)):
         for rank, idx in enumerate(ranking):
@@ -38,16 +42,21 @@ def hybrid_rank(q, n, rrf_k=60, pool=100):
     return sorted(fused, key=fused.get, reverse=True)[:n]
 
 
-def search(q, mode="hybrid", k=10):
+def search(q, mode="hybrid", k=10, exclude=()):
+    exclude = set(exclude)  # job ids to hide, e.g. jobs the user rejected
     fn = {"bm25": bm25_rank, "vector": vector_rank, "hybrid": hybrid_rank}[mode]
     results = []
-    for rank, i in enumerate(fn(q, k), start=1):
+    for i in fn(q, k + len(exclude)):
         row = df.iloc[int(i)]
+        if int(row["id"]) in exclude:
+            continue
         results.append({
-            "rank": rank,
+            "rank": len(results) + 1,
             "id": int(row["id"]),
             "title": row["title"],
             "company": row["company_name"],
             "location": row["location"],
         })
-    return results  
+        if len(results) == k:
+            break
+    return results

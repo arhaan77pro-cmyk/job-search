@@ -1,0 +1,6 @@
+venv/
+.git/
+data/postings.csv
+__pycache__/
+profile.json
+.env    
